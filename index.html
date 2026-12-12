@@ -24,20 +24,28 @@
   .sub { margin-top: 8px; width: 100%; height: 40px; border-radius: 10px; background: #f4f4f5; color: #3f3f46; font-size: 14px; font-weight: 600; }
   .pads { position: fixed; bottom: 18px; left: 0; right: 0; display: flex; justify-content: space-between; padding: 0 18px; pointer-events: none; }
   .pads button { pointer-events: auto; width: 76px; height: 76px; border-radius: 50%; background: rgba(255,255,255,.75); font-size: 30px; box-shadow: 0 2px 6px rgba(0,0,0,.15); }
-  .pads[hidden] { display: none; }
+  .pads[hidden], .pads button[hidden] { display: none; }
+  .pads .fire { width: 84px; height: 84px; background: #ef4444; color: #fff; font-size: 34px; box-shadow: 0 3px 10px rgba(239,68,68,.45); }
+  .pads .fire:disabled { background: #d4d4d8; box-shadow: none; }
+  .hud .boost { display: flex; align-items: center; gap: 6px; }
+  .bar { width: 54px; height: 8px; border-radius: 4px; background: #e4e4e7; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: #facc15; }
   .note { position: fixed; bottom: 104px; left: 0; right: 0; text-align: center; font-size: 12px; color: #3f3f46; pointer-events: none; }
 </style>
 <script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }</script>
 </head>
 <body>
-<div class="hud"><span id="time">0.0초</span><span id="dodged">🌳 0</span></div>
-<div class="pads" id="pads" hidden><button id="left" aria-label="왼쪽">◀</button><button id="right" aria-label="오른쪽">▶</button></div>
+<div class="hud"><span id="time">0.0초</span><span id="dodged">🌳 0</span><span id="ammo">🚀 3</span><span class="boost">⚡<span class="bar"><i id="boostbar"></i></span></span></div>
+<div class="pads" id="pads" hidden><button id="left" aria-label="왼쪽">◀</button><button class="fire" id="fire" aria-label="미사일 쏘기">🚀</button><button id="right" aria-label="오른쪽">▶</button></div>
 <div class="note" id="note"></div>
 
 <div class="screen" id="start">
   <div class="box">
     <h1>같이 날기 🕊️</h1>
-    <p>흰 새를 날려 숲을 지나가요.<br><b>폰을 좌우로 기울이면</b> 새가 움직여요.<br>나무에 부딪히지 않게 오래 버텨 보세요!</p>
+    <p>흰 새를 날려 숲을 지나가요.<br><b>폰을 좌우로 기울이면</b> 새가 움직여요.<br>
+      ⚡ 노란 구슬 = 3초 무적 부스터(나무를 뚫고 지나가요)<br>
+      🚀 빨간 상자 = 미사일 +2 · 🚀 버튼(스페이스)으로 발사<br>
+      나무에 부딪히지 않게 오래 버텨 보세요!</p>
     <button class="go" id="go">시작</button>
     <button class="sub" id="nosensor">센서 없이 버튼으로 하기</button>
   </div>
@@ -97,6 +105,9 @@ const wings = [-1, 1].map(s => {
   bird.add(pivot); return { pivot, s };
 });
 bird.position.set(0, 1.6, 0); scene.add(bird);
+// 부스터 중에 새를 감싸는 노란 빛
+const aura = new THREE.Mesh(new THREE.SphereGeometry(1.15, 20, 16), new THREE.MeshBasicMaterial({ color: 0xfde047, transparent: true, opacity: 0, depthWrite: false }));
+bird.add(aura);
 const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.7, 20), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.18 }));
 shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.02; scene.add(shadow);
 
@@ -117,6 +128,45 @@ function drawTrees() {
   trunks.instanceMatrix.needsUpdate = crowns.instanceMatrix.needsUpdate = true;
 }
 
+// ── 아이템(⚡ 부스터 · 🚀 미사일 상자) ──
+const pickups = [];
+const boostGeo = new THREE.IcosahedronGeometry(0.45, 1), boostMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+const ringGeo = new THREE.TorusGeometry(0.7, 0.06, 8, 24), ringMat = new THREE.MeshBasicMaterial({ color: 0xfde68a });
+const crateGeo = new THREE.BoxGeometry(0.7, 0.7, 0.7), crateMat = new THREE.MeshLambertMaterial({ color: 0xef4444 });
+const stripeGeo = new THREE.BoxGeometry(0.72, 0.16, 0.72), stripeMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+function spawnPickup() {
+  const type = Math.random() < 0.5 ? 'boost' : 'ammo';
+  const mesh = new THREE.Group();
+  if (type === 'boost') { mesh.add(new THREE.Mesh(boostGeo, boostMat)); mesh.add(new THREE.Mesh(ringGeo, ringMat)); }
+  else { mesh.add(new THREE.Mesh(crateGeo, crateMat)); mesh.add(new THREE.Mesh(stripeGeo, stripeMat)); }
+  mesh.position.set((Math.random() * 2 - 1) * (LIMIT - 1), 1.6, -120);
+  scene.add(mesh); pickups.push({ type, mesh });
+}
+
+// ── 미사일 · 폭발 조각 ──
+const missiles = [], bits = [];
+const mBody = new THREE.CylinderGeometry(0.1, 0.1, 0.8, 8), mTip = new THREE.ConeGeometry(0.1, 0.25, 8);
+const mRed = new THREE.MeshLambertMaterial({ color: 0xef4444 }), mWhite = new THREE.MeshLambertMaterial({ color: 0xffffff });
+const flameMat = new THREE.MeshBasicMaterial({ color: 0xfb923c });
+function launch() {
+  const g = new THREE.Group();
+  const b = new THREE.Mesh(mBody, mRed); b.rotation.x = Math.PI / 2; g.add(b);
+  const tip = new THREE.Mesh(mTip, mWhite); tip.rotation.x = -Math.PI / 2; tip.position.z = -0.52; g.add(tip);
+  const fl = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.4, 6), flameMat); fl.rotation.x = Math.PI / 2; fl.position.z = 0.6; g.add(fl);
+  g.position.set(bird.position.x, bird.position.y - 0.1, -0.8);
+  scene.add(g); missiles.push(g);
+}
+const bitGeo = new THREE.BoxGeometry(0.22, 0.22, 0.22);
+const bitMats = [0x4f9a52, 0x3f7d42, 0x8a5a3b, 0xfacc15, 0xfb923c].map(c => new THREE.MeshLambertMaterial({ color: c }));
+function explode(x, y, z) {
+  for (let i = 0; i < 14; i++) {
+    const b = new THREE.Mesh(bitGeo, bitMats[i % bitMats.length]);
+    b.position.set(x, y, z);
+    b.userData = { v: new THREE.Vector3((Math.random() - 0.5) * 9, 3 + Math.random() * 6, (Math.random() - 0.5) * 9), life: 0.7 };
+    scene.add(b); bits.push(b);
+  }
+}
+
 // ── 조작: 자이로(좌우 기울기) · 키보드 · 화면 버튼 ──
 let tilt = 0, keyDir = 0, padDir = 0, useSensor = false;
 addEventListener('deviceorientation', e => {
@@ -126,7 +176,11 @@ addEventListener('deviceorientation', e => {
   const g = ang === 90 ? e.beta : ang === -90 || ang === 270 ? -e.beta : e.gamma;
   tilt = Math.max(-1, Math.min(1, g / 25));
 });
-addEventListener('keydown', e => { if (e.key === 'ArrowLeft' || e.key === 'a') keyDir = -1; if (e.key === 'ArrowRight' || e.key === 'd') keyDir = 1; });
+addEventListener('keydown', e => {
+  if (e.key === 'ArrowLeft' || e.key === 'a') keyDir = -1;
+  if (e.key === 'ArrowRight' || e.key === 'd') keyDir = 1;
+  if (e.key === ' ' && !e.repeat) { e.preventDefault(); fire(); }
+});
 addEventListener('keyup', e => { if (['ArrowLeft', 'ArrowRight', 'a', 'd'].includes(e.key)) keyDir = 0; });
 const hold = (id, d) => {
   const b = document.getElementById(id);
@@ -146,14 +200,30 @@ async function askSensor() {
 // ── 게임 ──
 const $ = id => document.getElementById(id);
 let playing = false, t0 = 0, elapsed = 0, dodged = 0, speed = 14, targetX = 0, last = performance.now();
+let ammo = 3, fired = 0, smashed = 0, boostT = 0, nextPickup = 3;
+const BOOST = 3;   // 부스터 지속 시간(초)
 function reset() {
   trees.forEach((t, i) => place(t, -30 - i * (125 / N)));   // 앞쪽 30m는 비워 두고 시작
   drawTrees(); bird.position.x = 0; targetX = 0; dodged = 0; elapsed = 0; speed = 14;
+  for (const p of pickups) scene.remove(p.mesh); pickups.length = 0;
+  for (const mm of missiles) scene.remove(mm); missiles.length = 0;
+  ammo = 3; fired = 0; smashed = 0; boostT = 0; nextPickup = 3;
+}
+function fire() {
+  if (!playing || ammo <= 0) return;
+  ammo--; fired++; launch(); navigator.vibrate?.(30);
+}
+$('fire').addEventListener('pointerdown', e => { e.preventDefault(); fire(); });
+// 나무 하나를 부수고 저 멀리 뒤로 보낸다
+function smash(t) {
+  explode(t.x, 1.6 * t.s, t.z); smashed++; navigator.vibrate?.(40);
+  place(t, Math.min(...trees.map(o => o.z)) - (2.5 + Math.random() * 3));
 }
 async function start(sensor) {
   useSensor = sensor ? await askSensor() : false;
-  $('pads').hidden = useSensor;
-  $('note').textContent = useSensor ? '폰을 좌우로 기울여요' : (matchMedia('(pointer: coarse)').matches ? '' : '← → 키로도 움직여요');
+  $('pads').hidden = false;
+  $('left').hidden = $('right').hidden = useSensor;   // 센서로 할 때는 발사 버튼만
+  $('note').textContent = useSensor ? '폰을 좌우로 기울여요' : (matchMedia('(pointer: coarse)').matches ? '' : '← → 키로 움직이고 스페이스로 미사일');
   $('start').hidden = true; $('over').hidden = true;
   reset(); playing = true; t0 = performance.now();
 }
@@ -163,8 +233,8 @@ function crash() {
   shake = 0.5;
   const sec = elapsed.toFixed(1);
   $('score').textContent = `${sec}초`;
-  $('detail').textContent = `나무 ${dodged}그루를 피했어요`;
-  $('commit').textContent = `feat: 흰 새가 나무 ${dodged}그루를 피해 ${sec}초 동안 날았음`;
+  $('detail').textContent = `나무 ${dodged}그루를 피하고 ${smashed}그루를 부쉈어요 (미사일 ${fired}발)`;
+  $('commit').textContent = `feat: 흰 새가 ${sec}초 비행 — 나무 ${dodged}그루 피함, ${smashed}그루 격파`;
   setTimeout(() => { $('over').hidden = false; }, 600);
 }
 $('go').onclick = () => start(true);
@@ -176,7 +246,8 @@ function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   if (playing) {
     elapsed = (now - t0) / 1000;
-    speed = Math.min(40, 14 + elapsed * 0.6);
+    boostT = Math.max(0, boostT - dt);
+    speed = Math.min(40, 14 + elapsed * 0.6) * (boostT > 0 ? 1.6 : 1);
     const input = useSensor ? tilt : (keyDir || padDir);
     targetX = useSensor ? input * LIMIT : Math.max(-LIMIT, Math.min(LIMIT, targetX + input * 12 * dt));
     bird.position.x += (targetX - bird.position.x) * Math.min(1, dt * 8);
@@ -184,12 +255,48 @@ function frame(now) {
     for (const t of trees) {
       t.z += speed * dt;
       if (!t.passed && t.z > 0.9) { t.passed = true; dodged++; }
-      if (Math.abs(t.z) < 0.9 && Math.abs(t.x - bird.position.x) < 0.75 + 0.35 * t.s) { crash(); break; }
+      if (Math.abs(t.z) < 0.9 && Math.abs(t.x - bird.position.x) < 0.75 + 0.35 * t.s) {
+        if (boostT > 0) { smash(t); continue; }   // 부스터 중엔 뚫고 지나가며 부순다
+        crash(); break;
+      }
       if (t.z > 8) place(t, Math.min(...trees.map(o => o.z)) - (2.5 + Math.random() * 3));
+    }
+    // 미사일: 앞으로 날아가 같은 줄의 첫 나무를 터뜨린다
+    for (let i = missiles.length - 1; i >= 0; i--) {
+      const mm = missiles[i];
+      mm.position.z -= 45 * dt;
+      const hit = trees.find(t => Math.abs(t.z - mm.position.z) < 1.3 && Math.abs(t.x - mm.position.x) < 0.9 * t.s + 0.2);
+      if (hit) smash(hit);
+      if (hit || mm.position.z < -130) { scene.remove(mm); missiles.splice(i, 1); }
+    }
+    // 아이템: 몇 초마다 하나씩, 새가 닿으면 먹는다
+    nextPickup -= dt;
+    if (nextPickup <= 0) { spawnPickup(); nextPickup = 4 + Math.random() * 3; }
+    for (let i = pickups.length - 1; i >= 0; i--) {
+      const p = pickups[i];
+      p.mesh.position.z += speed * dt; p.mesh.rotation.y += dt * 3;
+      if (Math.abs(p.mesh.position.z) < 1.0 && Math.abs(p.mesh.position.x - bird.position.x) < 1.3) {
+        if (p.type === 'boost') boostT = BOOST; else ammo += 2;
+        navigator.vibrate?.(25);
+        scene.remove(p.mesh); pickups.splice(i, 1); continue;
+      }
+      if (p.mesh.position.z > 8) { scene.remove(p.mesh); pickups.splice(i, 1); }
     }
     drawTrees();
     $('time').textContent = `${elapsed.toFixed(1)}초`; $('dodged').textContent = `🌳 ${dodged}`;
+    $('ammo').textContent = `🚀 ${ammo}`; $('fire').disabled = ammo <= 0;
+    $('boostbar').style.width = `${(boostT / BOOST) * 100}%`;
   }
+  // 폭발 조각
+  for (let i = bits.length - 1; i >= 0; i--) {
+    const b = bits[i], u = b.userData;
+    u.life -= dt; u.v.y -= 18 * dt; b.position.addScaledVector(u.v, dt); b.rotation.x += dt * 8;
+    if (u.life <= 0) { scene.remove(b); bits.splice(i, 1); }
+  }
+  // 부스터 연출: 노란 빛 + 화면이 살짝 넓어짐
+  aura.material.opacity += ((boostT > 0 ? 0.28 + Math.sin(now / 60) * 0.06 : 0) - aura.material.opacity) * Math.min(1, dt * 10);
+  const fov = boostT > 0 ? 72 : 60;
+  if (Math.abs(camera.fov - fov) > 0.1) { camera.fov += (fov - camera.fov) * Math.min(1, dt * 5); camera.updateProjectionMatrix(); }
   // 날갯짓 · 기울기 · 그림자 · 카메라
   flap += dt * (playing ? 14 : 5);
   wings.forEach(({ pivot, s }) => { pivot.rotation.z = s * Math.sin(flap) * 0.6; });

@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>같이 날기 — 나무 피하기</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; overflow: hidden; background: #cfe8f7; font-family: system-ui, -apple-system, "Apple SD Gothic Neo", sans-serif; color: #09090b; touch-action: none; user-select: none; -webkit-user-select: none; }
+  canvas { display: block; }
+  .hud { position: fixed; top: 12px; left: 0; right: 0; display: flex; justify-content: center; gap: 8px; pointer-events: none; }
+  .hud span { background: rgba(255,255,255,.85); border-radius: 999px; padding: 6px 14px; font-size: 15px; font-weight: 700; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+  .screen { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(207,232,247,.55); }
+  .screen[hidden] { display: none; }
+  .box { background: #fff; border-radius: 16px; padding: 24px 22px; max-width: 360px; width: 100%; text-align: center; box-shadow: 0 12px 24px -6px rgba(0,0,0,.18); }
+  .box h1 { font-size: 24px; margin-bottom: 6px; }
+  .box p { font-size: 14px; color: #52525b; line-height: 1.55; margin-bottom: 14px; }
+  .box .big { font-size: 34px; font-weight: 800; color: #09090b; margin: 4px 0 8px; }
+  .commit { font-family: ui-monospace, Menlo, monospace; font-size: 13px; background: #f4f4f5; border: 1px solid #e4e4e7; border-radius: 8px; padding: 10px; text-align: left; word-break: break-all; margin-bottom: 14px; }
+  button { font: inherit; cursor: pointer; border: 0; }
+  button:active { transform: scale(.97); }
+  .go { width: 100%; height: 48px; border-radius: 10px; background: #09090b; color: #fff; font-size: 17px; font-weight: 700; }
+  .sub { margin-top: 8px; width: 100%; height: 40px; border-radius: 10px; background: #f4f4f5; color: #3f3f46; font-size: 14px; font-weight: 600; }
+  .pads { position: fixed; bottom: 18px; left: 0; right: 0; display: flex; justify-content: space-between; padding: 0 18px; pointer-events: none; }
+  .pads button { pointer-events: auto; width: 76px; height: 76px; border-radius: 50%; background: rgba(255,255,255,.75); font-size: 30px; box-shadow: 0 2px 6px rgba(0,0,0,.15); }
+  .pads[hidden] { display: none; }
+  .note { position: fixed; bottom: 104px; left: 0; right: 0; text-align: center; font-size: 12px; color: #3f3f46; pointer-events: none; }
+</style>
+<script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }</script>
+</head>
+<body>
+<div class="hud"><span id="time">0.0초</span><span id="dodged">🌳 0</span></div>
+<div class="pads" id="pads" hidden><button id="left" aria-label="왼쪽">◀</button><button id="right" aria-label="오른쪽">▶</button></div>
+<div class="note" id="note"></div>
+
+<div class="screen" id="start">
+  <div class="box">
+    <h1>같이 날기 🕊️</h1>
+    <p>흰 새를 날려 숲을 지나가요.<br><b>폰을 좌우로 기울이면</b> 새가 움직여요.<br>나무에 부딪히지 않게 오래 버텨 보세요!</p>
+    <button class="go" id="go">시작</button>
+    <button class="sub" id="nosensor">센서 없이 버튼으로 하기</button>
+  </div>
+</div>
+
+<div class="screen" id="over" hidden>
+  <div class="box">
+    <h1>쿵! 나무에 부딪혔어요</h1>
+    <div class="big" id="score">0.0초</div>
+    <p id="detail"></p>
+    <div class="commit" id="commit"></div>
+    <button class="go" id="again">다시 날기</button>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+
+// ── 장면 ──
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xcfe8f7);
+scene.fog = new THREE.Fog(0xcfe8f7, 40, 120);
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 200);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x88aa66, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.4); sun.position.set(-5, 10, 6); scene.add(sun);
+
+// 바닥: 풀밭 무늬를 흘려서 앞으로 나아가는 느낌
+const tile = document.createElement('canvas'); tile.width = tile.height = 128;
+const g = tile.getContext('2d');
+g.fillStyle = '#a9d18e'; g.fillRect(0, 0, 128, 128);
+for (let i = 0; i < 90; i++) { g.fillStyle = Math.random() < .5 ? '#9cc77f' : '#b7dc9c'; g.fillRect(Math.random() * 128, Math.random() * 128, 4, 4); }
+g.fillStyle = '#e9d9a8'; g.fillRect(58, 0, 12, 128);   // 가운데 흙길
+const groundTex = new THREE.CanvasTexture(tile);
+groundTex.wrapS = groundTex.wrapT = THREE.RepeatWrapping; groundTex.repeat.set(1, 40); groundTex.magFilter = THREE.NearestFilter;
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(40, 400), new THREE.MeshLambertMaterial({ map: groundTex }));
+ground.rotation.x = -Math.PI / 2; ground.position.z = -150; scene.add(ground);
+
+// ── 흰 새 (배너의 그 새) ──
+const bird = new THREE.Group();
+const white = new THREE.MeshLambertMaterial({ color: 0xf7f7f5 });
+const gray = new THREE.MeshLambertMaterial({ color: 0x52525b });
+const black = new THREE.MeshBasicMaterial({ color: 0x111111 });
+const body = new THREE.Mesh(new THREE.SphereGeometry(0.55, 20, 16), white); body.scale.set(1, 0.85, 1.25); bird.add(body);
+const head = new THREE.Mesh(new THREE.SphereGeometry(0.38, 20, 16), white); head.position.set(0, 0.35, -0.55); bird.add(head);
+for (const s of [-1, 1]) { const eye = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), black); eye.position.set(0.22 * s, 0.45, -0.82); bird.add(eye); }
+const beak = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.22, 8), gray); beak.rotation.x = -Math.PI / 2; beak.position.set(0, 0.33, -0.98); bird.add(beak);
+const tail = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.06, 0.7), gray); tail.position.set(0, 0.05, 0.85); tail.rotation.x = -0.2; bird.add(tail);
+const wings = [-1, 1].map(s => {
+  const pivot = new THREE.Group(); pivot.position.set(0.4 * s, 0.15, 0);
+  const w = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.06, 0.55), white); w.position.x = 0.45 * s; pivot.add(w);
+  const tip = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.065, 0.5), gray); tip.position.x = 0.8 * s; pivot.add(tip);
+  bird.add(pivot); return { pivot, s };
+});
+bird.position.set(0, 1.6, 0); scene.add(bird);
+const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.7, 20), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.18 }));
+shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.02; scene.add(shadow);
+
+// ── 나무 (같은 모양을 한 번에 그리는 InstancedMesh) ──
+const N = 34, LIMIT = 8;   // 나무 수, 새가 갈 수 있는 좌우 범위
+const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.22, 0.28, 1.6, 8), new THREE.MeshLambertMaterial({ color: 0x8a5a3b }), N);
+const crowns = new THREE.InstancedMesh(new THREE.ConeGeometry(1.0, 2.6, 9), new THREE.MeshLambertMaterial({ color: 0x4f9a52 }), N);
+scene.add(trunks, crowns);
+const trees = Array.from({ length: N }, () => ({ x: 0, z: 0, s: 1, passed: false }));
+const m = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3();
+function place(t, z) { t.x = (Math.random() * 2 - 1) * (LIMIT + 1.5); t.z = z; t.s = 0.8 + Math.random() * 0.6; t.passed = false; }
+function drawTrees() {
+  trees.forEach((t, i) => {
+    sc.set(t.s, t.s, t.s);
+    m.compose(v.set(t.x, 0.8 * t.s, t.z), q, sc); trunks.setMatrixAt(i, m);
+    m.compose(v.set(t.x, (1.6 + 1.3) * t.s, t.z), q, sc); crowns.setMatrixAt(i, m);
+  });
+  trunks.instanceMatrix.needsUpdate = crowns.instanceMatrix.needsUpdate = true;
+}
+
+// ── 조작: 자이로(좌우 기울기) · 키보드 · 화면 버튼 ──
+let tilt = 0, keyDir = 0, padDir = 0, useSensor = false;
+addEventListener('deviceorientation', e => {
+  if (e.gamma == null) return;
+  // 화면이 가로로 돌아가 있으면 앞뒤 기울기(beta)가 좌우가 된다
+  const ang = (screen.orientation?.angle ?? window.orientation ?? 0);
+  const g = ang === 90 ? e.beta : ang === -90 || ang === 270 ? -e.beta : e.gamma;
+  tilt = Math.max(-1, Math.min(1, g / 25));
+});
+addEventListener('keydown', e => { if (e.key === 'ArrowLeft' || e.key === 'a') keyDir = -1; if (e.key === 'ArrowRight' || e.key === 'd') keyDir = 1; });
+addEventListener('keyup', e => { if (['ArrowLeft', 'ArrowRight', 'a', 'd'].includes(e.key)) keyDir = 0; });
+const hold = (id, d) => {
+  const b = document.getElementById(id);
+  b.addEventListener('pointerdown', e => { e.preventDefault(); padDir = d; });
+  for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, () => { if (padDir === d) padDir = 0; });
+};
+hold('left', -1); hold('right', 1);
+
+async function askSensor() {
+  const DOE = window.DeviceOrientationEvent;
+  if (DOE && typeof DOE.requestPermission === 'function') {   // 아이폰: 버튼을 누른 뒤에 물어야 한다
+    try { return (await DOE.requestPermission()) === 'granted'; } catch { return false; }
+  }
+  return 'DeviceOrientationEvent' in window && matchMedia('(pointer: coarse)').matches;
+}
+
+// ── 게임 ──
+const $ = id => document.getElementById(id);
+let playing = false, t0 = 0, elapsed = 0, dodged = 0, speed = 14, targetX = 0, last = performance.now();
+function reset() {
+  trees.forEach((t, i) => place(t, -30 - i * (125 / N)));   // 앞쪽 30m는 비워 두고 시작
+  drawTrees(); bird.position.x = 0; targetX = 0; dodged = 0; elapsed = 0; speed = 14;
+}
+async function start(sensor) {
+  useSensor = sensor ? await askSensor() : false;
+  $('pads').hidden = useSensor;
+  $('note').textContent = useSensor ? '폰을 좌우로 기울여요' : (matchMedia('(pointer: coarse)').matches ? '' : '← → 키로도 움직여요');
+  $('start').hidden = true; $('over').hidden = true;
+  reset(); playing = true; t0 = performance.now();
+}
+function crash() {
+  playing = false;
+  navigator.vibrate?.([120, 60, 220]);   // 안드로이드만 진동. 아이폰은 화면 흔들림으로 대신
+  shake = 0.5;
+  const sec = elapsed.toFixed(1);
+  $('score').textContent = `${sec}초`;
+  $('detail').textContent = `나무 ${dodged}그루를 피했어요`;
+  $('commit').textContent = `feat: 흰 새가 나무 ${dodged}그루를 피해 ${sec}초 동안 날았음`;
+  setTimeout(() => { $('over').hidden = false; }, 600);
+}
+$('go').onclick = () => start(true);
+$('nosensor').onclick = () => start(false);
+$('again').onclick = () => start(useSensor);
+
+let shake = 0, flap = 0;
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (playing) {
+    elapsed = (now - t0) / 1000;
+    speed = Math.min(40, 14 + elapsed * 0.6);
+    const input = useSensor ? tilt : (keyDir || padDir);
+    targetX = useSensor ? input * LIMIT : Math.max(-LIMIT, Math.min(LIMIT, targetX + input * 12 * dt));
+    bird.position.x += (targetX - bird.position.x) * Math.min(1, dt * 8);
+    groundTex.offset.y += speed * dt / 10;
+    for (const t of trees) {
+      t.z += speed * dt;
+      if (!t.passed && t.z > 0.9) { t.passed = true; dodged++; }
+      if (Math.abs(t.z) < 0.9 && Math.abs(t.x - bird.position.x) < 0.75 + 0.35 * t.s) { crash(); break; }
+      if (t.z > 8) place(t, Math.min(...trees.map(o => o.z)) - (2.5 + Math.random() * 3));
+    }
+    drawTrees();
+    $('time').textContent = `${elapsed.toFixed(1)}초`; $('dodged').textContent = `🌳 ${dodged}`;
+  }
+  // 날갯짓 · 기울기 · 그림자 · 카메라
+  flap += dt * (playing ? 14 : 5);
+  wings.forEach(({ pivot, s }) => { pivot.rotation.z = s * Math.sin(flap) * 0.6; });
+  bird.rotation.z = -(targetX - bird.position.x) * 0.15;
+  bird.position.y = 1.6 + Math.sin(flap * 0.5) * 0.08;
+  shadow.position.x = bird.position.x;
+  shake = Math.max(0, shake - dt);
+  const sx = (Math.random() - 0.5) * shake, sy = (Math.random() - 0.5) * shake;
+  camera.position.set(bird.position.x * 0.6 + sx, 3.4 + sy, 6.5);
+  camera.lookAt(bird.position.x * 0.8, 1.2, -8);
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+reset(); requestAnimationFrame(frame);
+
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+</script>
+</body>
+</html>
